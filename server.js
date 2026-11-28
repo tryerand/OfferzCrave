@@ -33,13 +33,18 @@ const START_RETURN_CLAUSE =
   "Return description, exact offer price (or an approximation), easiness to claim the offer (as a rating: green - easy, orange - middle, red - hard), the emoji best representing the offer, and URL for each offer.";
 const PROMPTS = {
   meals: `Find all cheap meal offers exclusively for students available now close to [My Location]. ${START_RETURN_CLAUSE}`,
-  items: `Find the best shopping offers, such as tech, clothes, footwear, fashion, everyday needs, exclusively for students available now close to [My Location]. ${START_RETURN_CLAUSE}`,
+  items: `Search for companies near [My Location] offering goods like tech, clothes, footwear, fashion, everyday needs, that offer special discounts exclusively for students. ${START_RETURN_CLAUSE}`,
   events: `Find all event offers exclusively for students available now close to [My Location]. ${START_RETURN_CLAUSE}`,
 };
 const CATEGORIES = PROMPTS;
 
 // Prompt for a tab's search box (runs in the background after the instant filter).
 const SEARCH_PROMPT = `Find all cheap [Searched thing] offers exclusively for students available now close to [My Location]. ${RETURN_CLAUSE}`;
+// Tabs with their own search prompt (same wording as their starting prompt, with the searched thing).
+const SEARCH_PROMPTS = {
+  items: `Search for companies near [My Location] offering [Searched thing], that offer special discounts exclusively for students. ${START_RETURN_CLAUSE}`,
+};
+const searchPromptFor = (category) => SEARCH_PROMPTS[category] || SEARCH_PROMPT;
 
 // --- cache ------------------------------------------------------------------
 const cacheFile = path.join(__dirname, ".cache.json");
@@ -92,7 +97,7 @@ function firstEmoji(s) {
 // q = optional text from the tab's search box, e.g. "pizza". With q, the explicit search prompt is used.
 // [My Location] = the map centre as an address (no distance in the prompt).
 const buildPrompt = (category, location, q) =>
-  (q ? SEARCH_PROMPT.replaceAll("[Searched thing]", q) : PROMPTS[category]).replaceAll("[My Location]", location);
+  (q ? searchPromptFor(category).replaceAll("[Searched thing]", q) : PROMPTS[category]).replaceAll("[My Location]", location);
 
 async function researchOffers(input) {
   console.log(`[parallel] ${input}`);
@@ -396,7 +401,7 @@ http.createServer(async (req, res) => {
 
       // Cache grid scales with the radius (a quarter of it), so nearby map positions at the same zoom share results.
       const step = radiusKm / 4 / 111.32;
-      const key = `${Math.round(lat / step)},${Math.round(lng / step)}@${step.toFixed(5)}|${q ? SEARCH_PROMPT.replace("[Searched thing]", q.toLowerCase()) : PROMPTS[category]}`;
+      const key = `${Math.round(lat / step)},${Math.round(lng / step)}@${step.toFixed(5)}|${q ? searchPromptFor(category).replace("[Searched thing]", q.toLowerCase()) : PROMPTS[category]}`;
       const hit = cache[key];
       if (hit && Date.now() - hit.at < CACHE_TTL_MS && url.searchParams.get("refresh") !== "1")
         return send(res, 200, { cached: true, location: loc, area, prompt, offers: hit.offers });
