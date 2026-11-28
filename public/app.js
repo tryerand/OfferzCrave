@@ -1,0 +1,615 @@
+const CATS = {
+  meals: { label: "Meals", icon: "🍔" },
+  items: { label: "Items", icon: "🛍️" },
+  events: { label: "Events", icon: "🎉" },
+};
+const EASE = { green: "Easy", orange: "Medium", red: "Hard" };
+
+// Per-tab state. `offers` holds the general results plus anything new that searches added.
+const tabs = Object.fromEntries(Object.keys(CATS).map((c) => [c, {
+  offers: [], loading: false, error: "", place: "", reqId: 0, view: null,
+  filter: "",                 // current text in the search box (instant filter)
+  search: null,               // { q, running, added, error } for the latest background search
+  searchId: 0,
+}]));
+const state = { tab: "meals", center: null, markers: [] };
+
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const safeUrl = (u) => (/^https?:\/\//i.test(u || "") ? u : null);
+
+// ---------- text matching & string similarity ----------
+const norm = (s) => String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+const words = (s) => norm(s).split(" ").filter(Boolean);
+
+// "pizza" matches "pizzeria", "book" matches "bookshop"/"books": shared prefix of (shorter word - 1), min 3 chars.
+function wordMatch(q, w) {
+  if (w.includes(q)) return true;
+  let i = 0;
+  while (i < q.length && i < w.length && q[i] === w[i]) i++;
+  return i >= Math.max(3, Math.min(q.length, w.length) - 1);
+}
+function textMatch(o, query) {
+  const qs = words(query);
+  if (!qs.length) return true;
+  const ws = words(`${o.title} ${o.venue} ${o.description} ${o.address}`);
+  return qs.every((q) => ws.some((w) => wordMatch(q, w)));
+}
+
+// Sørensen–Dice coefficient on character bigrams (0 = different, 1 = identical).
+function dice(a, b) {
+  a = norm(a).replace(/ /g, ""); b = norm(b).replace(/ /g, "");
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (a.length < 2 || b.length < 2) return 0;
+  const grams = new Map();
+  for (let i = 0; i < a.length - 1; i++) { const g = a.slice(i, i + 2); grams.set(g, (grams.get(g) || 0) + 1); }
+  let hit = 0;
+  for (let i = 0; i < b.length - 1; i++) { const g = b.slice(i, i + 2); const n = grams.get(g); if (n) { hit++; grams.set(g, n - 1); } }
+  return (2 * hit) / (a.length + b.length - 2);
+}
+const metres = (a, b) => 111_320 * Math.hypot(a.latitude - b.latitude, (a.longitude - b.longitude) * Math.cos(a.latitude * Math.PI / 180));
+
+// Same offer if the venue names are near-identical and the title is similar or the pins are on top of each other.
+// Venue similarity; "Pizza Casa" vs "Pizza Casa Bologna" counts as the same venue (one name contains the other).
+function venueSim(a, b) {
+  const x = norm(a), y = norm(b);
+  if (x.length >= 5 && y.length >= 5 && (x.includes(y) || y.includes(x))) return 1;
+  return dice(a, b);
+}
+
+function sameOffer(a, b) {
+  const venue = venueSim(a.venue, b.venue);
+  if (venue >= 0.8 && (dice(a.title, b.title) >= 0.4 || metres(a, b) < 60)) return true;
+  if (dice(`${a.venue} ${a.title}`, `${b.venue} ${b.title}`) >= 0.8) return true;
+  return !!a.url && a.url === b.url && venue >= 0.6;
+}
+
+// ---------- map ----------
+// zoomSnap 0 = any zoom level, so the start view can match the start radius exactly
+const map = L.map("map", { zoomControl: false, zoomSnap: 0, zoomDelta: 1 }).setView([48.8, 9], 4);
+const START_RADIUS_KM = 1.5; // search radius when the app opens (and after ◎)
+L.control.zoom({ position: "bottomright" }).addTo(map);
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" }).addTo(map);
+const layer = L.layerGroup().addTo(map);
+let meMarker = null;
+// The legend sits above the map; hide it while an offer popup is open so it doesn't cover the popup.
+map.on("popupopen", () => $(".legend").classList.add("hidden-by-popup"));
+map.on("popupclose", () => $(".legend").classList.remove("hidden-by-popup"));
+
+fetch("api/config").then((r) => r.json()).then((c) => { if (c.demo) $("#demo").hidden = false; });
+
+function pinIcon(emoji, ease, isNew) {
+  return L.divIcon({ className: "", html: `<div class="pin ${ease}${isNew ? " new" : ""}"><span>${esc(emoji)}</span></div>`, iconSize: [30, 30], iconAnchor: [15, 30], popupAnchor: [0, -28] });
+}
+
+// ---------- rendering ----------
+function visibleOffers() {
+  const t = tabs[state.tab];
+  const f = t.filter.trim();
+  const fq = norm(f);
+  // Filter first: keep text matches, plus offers the background search for this text returned.
+  let list = f ? t.offers.filter((o) => textMatch(o, f) || o._queries?.includes(fq)) : t.offers.slice();
+  if (state.center) {
+    const c = { latitude: state.center.lat, longitude: state.center.lng };
+    list.sort((a, b) => metres(a, c) - metres(b, c));
+  }
+  return list;
+}
+
+function renderStatus(shown) {
+  const t = tabs[state.tab];
+  const s = $("#status");
+  const label = CATS[state.tab].label.toLowerCase();
+  s.classList.toggle("err", !!t.error);
+  if (!state.center) return; // location messages are set by locate()
+  if (t.loading) { s.innerHTML = `<span class="spinner"></span>Finding student ${label} near ${esc(t.place || "you")}… (can take up to a minute)`; return; }
+  if (t.error) { s.innerHTML = `${esc(t.error)} <button id="retry">Retry</button>`; $("#retry").onclick = () => loadGeneral(state.tab); return; }
+
+  const f = t.filter.trim();
+  let html = f
+    ? `${shown} of ${t.offers.length} ${label} offers match “${esc(f)}”`
+    : t.offers.length ? `${t.offers.length} ${label} offers near ${esc(t.place || "you")}` : `No student ${label} offers found nearby right now.`;
+  const sr = t.search;
+  if (f && sr && norm(sr.q) === norm(f)) {
+    if (sr.running) html += ` · <span class="spinner"></span>searching the web for more…`;
+    else if (sr.error) html += ` · web search failed`;
+    else html += sr.added ? ` · <b>+${sr.added} new</b> from web search` : ` · no new offers from web search`;
+  } else if (f) {
+    html += ` · press Enter to search the web`;
+  }
+  s.innerHTML = html;
+}
+
+// Offers are shown only as pins on the map; tapping a pin opens its details (popup).
+function render() {
+  const cat = state.tab;
+  layer.clearLayers();
+  state.markers = [];
+  for (const c of Object.keys(CATS)) {
+    const b = document.querySelector(`[data-count=${c}]`);
+    b.classList.toggle("loading", tabs[c].loading);
+    b.innerHTML = tabs[c].loading ? '<span class="spinner"></span>' : tabs[c].offers.length || "";
+  }
+  const list = visibleOffers();
+  for (const o of list) {
+    const url = safeUrl(o.url);
+    const ease = EASE[o.ease] ? o.ease : "orange";
+    const emoji = o.emoji || CATS[cat].icon; // the emoji Parallel picked for this offer
+    // "Take me there": Google Maps route from the user's current location to the pin (walking).
+    const route = `https://www.google.com/maps/dir/?api=1&destination=${Number(o.latitude).toFixed(6)},${Number(o.longitude).toFixed(6)}&travelmode=walking`;
+    const goBtn = `<a class="go-btn" href="${route}" target="_blank" rel="noopener">🧭 Take me there</a>`;
+    const tags = [`<span class="ease ${ease}" title="${esc(o.ease_reason)}">${EASE[ease]}</span>`,
+      o._new && `<span class="tag new">New from search</span>`,
+      o.price_or_discount && `<span class="tag price">${esc(o.price_or_discount)}</span>`,
+      o.valid_until && `<span class="tag">⏳ ${esc(o.valid_until)}</span>`].filter(Boolean).join("");
+    const details = `<div class="offer ${ease}">
+        <h4>${esc(emoji)} ${esc(o.title)}</h4>
+        <div class="venue">${esc(o.venue)}</div>
+        <div class="meta">${tags}</div>
+        ${o.description ? `<p class="desc">${esc(o.description)}</p>` : ""}
+        ${o.ease_reason ? `<div class="claim"><b>How to claim:</b> ${esc(o.ease_reason)}</div>` : ""}
+        <div class="addr">📍 ${esc(o.address)}</div>
+        <div class="card-actions">${goBtn}${url ? `<a class="src-link" href="${esc(url)}" target="_blank" rel="noopener">Source ↗</a>` : ""}</div>
+      </div>`;
+    const m = L.marker([o.latitude, o.longitude], { icon: pinIcon(emoji, ease, o._new), title: o.title, alt: o.title })
+      .bindPopup(details, { maxWidth: 290, minWidth: 240, autoPanPadding: L.point(14, 70) });
+    m.addTo(layer);
+    state.markers.push(m);
+  }
+  renderStatus(list.length);
+}
+
+// ---------- search area (= what the map shows) ----------
+// Half of the visible map distance, in km. Uses the shorter side so the search circle fits on screen.
+function visibleRadiusKm() {
+  const b = map.getBounds(), c = map.getCenter();
+  const width = map.distance([c.lat, b.getWest()], [c.lat, b.getEast()]);
+  const height = map.distance([b.getNorth(), c.lng], [b.getSouth(), c.lng]);
+  return Math.min(width, height) / 2 / 1000;
+}
+
+
+// Takes the map's current centre and zoom as the search area for all three tabs.
+function setAreaFromMap(radiusKm) {
+  const c = map.getCenter();
+  state.center = { lat: c.lat, lng: c.lng };
+  state.radiusKm = radiusKm ?? visibleRadiusKm();
+  state.areaView = { center: c, zoom: map.getZoom() };
+  $("#where").classList.remove("moved");
+}
+
+// ---------- data ----------
+async function fetchOffers(cat, q) {
+  const p = new URLSearchParams({
+    category: cat, lat: state.center.lat.toFixed(5), lng: state.center.lng.toFixed(5), radius_km: state.radiusKm.toFixed(2),
+  });
+  if (q) p.set("q", q);
+  const session = localStorage.getItem(TOKEN_KEY);
+  const r = await fetch(`api/offers?${p}`, { headers: { Authorization: `Bearer ${session || auth.prefetchToken || ""}` } });
+  const j = await r.json();
+  if (r.status === 401 && session) { localStorage.removeItem(TOKEN_KEY); showAuth(); }
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+// General prompt for a tab (runs when the app opens).
+async function loadGeneral(cat) {
+  if (!state.center) return;
+  const t = tabs[cat];
+  const id = ++t.reqId;
+  Object.assign(t, { loading: true, error: "", view: null });
+  if (cat === state.tab) render();
+  try {
+    const j = await fetchOffers(cat);
+    if (id !== t.reqId) return;
+    // keep anything a search already added while this was loading
+    const extra = t.offers.filter((o) => o._new);
+    t.offers = (j.offers || []).concat(extra.filter((e) => !(j.offers || []).some((o) => sameOffer(o, e))));
+    t.place = j.location?.short || "";
+    // the exact place and distance the server put into the Parallel prompt
+    if (j.location?.label) showWhere(j.location.label.replace(/\s*\([^)]*\)\s*$/, ""));
+  } catch (e) {
+    if (id !== t.reqId) return;
+    t.error = `Couldn't load ${CATS[cat].label.toLowerCase()}: ${e.message}`;
+  }
+  t.loading = false;
+  render();
+}
+
+// Background search for the text in a tab's search box. New offers (by string similarity) are added to the map.
+async function searchMore(cat, q) {
+  const t = tabs[cat];
+  const id = ++t.searchId;
+  t.search = { q, running: true, added: 0, error: false };
+  if (cat === state.tab) render();
+  try {
+    const j = await fetchOffers(cat, q);
+    if (id !== t.searchId) return;
+    const fq = norm(q);
+    let added = 0;
+    for (const found of j.offers || []) {
+      const existing = t.offers.find((o) => sameOffer(o, found));
+      if (existing) {
+        (existing._queries ||= []).includes(fq) || existing._queries.push(fq); // keep it visible under this filter
+      } else {
+        t.offers.push({ ...found, _new: true, _queries: [fq] });
+        added++;
+      }
+    }
+    t.search = { q, running: false, added, error: false };
+  } catch {
+    if (id !== t.searchId) return;
+    t.search = { q, running: false, added: 0, error: true };
+  }
+  if (cat === state.tab) render();
+}
+
+// ---------- tabs ----------
+// All tabs share one search area, so switching tabs keeps the map where the user put it.
+function selectTab(cat) {
+  state.tab = cat;
+  document.body.dataset.tab = cat;
+  document.querySelectorAll(".tab").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.cat === cat)));
+  document.querySelectorAll(".search").forEach((f) => (f.hidden = f.dataset.cat !== cat));
+  map.closePopup();
+  render();
+}
+document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => selectTab(b.dataset.cat)));
+
+// Search box per tab: 1) typing filters the pins on the map instantly,
+// 2) Enter also runs the explicit search prompt in the background and adds any new offers.
+document.querySelectorAll(".search").forEach((form) => {
+  const cat = form.dataset.cat;
+  const input = form.querySelector("input");
+  input.addEventListener("input", () => {
+    tabs[cat].filter = input.value;
+    render();
+  });
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    input.blur();
+    const q = input.value.trim().slice(0, 80);
+    tabs[cat].filter = q;
+    if (!q || !state.center) return render();
+    if (tabs[cat].search && norm(tabs[cat].search.q) === norm(q) && !tabs[cat].search.error) return render(); // already searched
+    searchMore(cat, q);
+  });
+});
+
+// ---------- location ----------
+// The search area is always what the map shows: its centre becomes [My Location] ("close to [My Location]")
+// in every Parallel prompt. The zoom (half the visible distance) only sets how detailed the address is
+// and how far away offers may be before the server drops them; it is not part of the prompt.
+// GPS is only used to put the map on the user when the app opens (or when they tap ◎).
+
+// Reloads all three tabs for the area currently visible on the map.
+function searchArea(radiusKm) {
+  setAreaFromMap(radiusKm);
+  for (const t of Object.values(tabs)) Object.assign(t, { offers: [], search: null, error: "", place: "" });
+  map.closePopup();
+  showWhere(`${state.center.lat.toFixed(4)}, ${state.center.lng.toFixed(4)}`);
+  Object.keys(CATS).forEach(loadGeneral); // all three tabs load at once
+}
+
+// GPS position -> blue dot, map centred on it at street level, then search that area.
+function start(lat, lng) {
+  $("#consent").hidden = true;
+  state.home = { lat, lng }; // the user's own location, used by "Reset Location"
+  if (meMarker) meMarker.remove();
+  meMarker = L.marker([lat, lng], { icon: L.divIcon({ className: "", html: '<div class="me"></div>', iconSize: [16, 16] }), interactive: false }).addTo(map);
+  map.setView([lat, lng], 15, { animate: false });
+  const zoom = 15 + Math.log2(visibleRadiusKm() / START_RADIUS_KM); // visible radius halves with each zoom level
+  map.setView([lat, lng], zoom, { animate: false });
+  searchArea(START_RADIUS_KM);
+}
+
+// "📍 Via Zamboni, Irnerio, Bologna · within 600 m · Update" under the search box
+function showWhere(text) {
+  const w = $("#where");
+  w.hidden = false;
+  const away = state.home && state.center &&
+    map.distance([state.home.lat, state.home.lng], [state.center.lat, state.center.lng]) > Math.max(100, state.radiusKm * 100);
+  w.innerHTML = `<span class="where-text">📍 ${esc(text)}</span><button id="relocate" title="Search the area shown on the map">Update</button>` +
+    (away ? `<button id="reset-location" title="Back to your own location">Reset Location</button>` : "");
+  $("#relocate").onclick = () => searchArea();
+  if (away) $("#reset-location").onclick = resetLocation;
+}
+
+// "Reset Location": back to the user's own location, exactly like when the app starts (1.5 km around them).
+// Uses a fresh GPS fix when possible, otherwise the position from the start.
+function resetLocation() {
+  const home = state.home;
+  if (new URLSearchParams(location.search).has("lat") || !navigator.geolocation) return start(home.lat, home.lng);
+  navigator.geolocation.getCurrentPosition(
+    (pos) => start(pos.coords.latitude, pos.coords.longitude),
+    () => start(home.lat, home.lng),
+    { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
+  );
+}
+
+// When the user pans or zooms away from the searched area, highlight "Update".
+map.on("moveend", () => {
+  const v = state.areaView;
+  if (!v) return;
+  const moved = map.getZoom() !== v.zoom || map.distance(map.getCenter(), v.center) > state.radiusKm * 1000 * 0.15;
+  $("#where").classList.toggle("moved", moved);
+});
+
+// ◎ button on the map: jump back to the user's GPS position and search there.
+const LocateControl = L.Control.extend({
+  options: { position: "bottomright" },
+  onAdd() {
+    const b = L.DomUtil.create("button", "locate-btn");
+    b.type = "button";
+    b.title = "Go to my location";
+    b.textContent = "◎";
+    L.DomEvent.disableClickPropagation(b);
+    b.onclick = () => requestLocation(true);
+    return b;
+  },
+});
+new LocateControl().addTo(map);
+
+// quiet = don't show the sharing card unless something goes wrong (used by the ◎ map button).
+function requestLocation(quiet = false) {
+  const btn = $("#share"), msg = $("#consent-msg");
+  if (!quiet) $("#consent").hidden = false;
+  msg.textContent = "";
+  if (!window.isSecureContext || !navigator.geolocation) {
+    $("#consent").hidden = true;
+    return showLock("unsupported");
+  }
+  btn.disabled = true;
+  btn.textContent = "Getting your location…";
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      btn.disabled = false; btn.textContent = "Share my location";
+      start(pos.coords.latitude, pos.coords.longitude);
+    },
+    (err) => {
+      // Denied or not available: the app can't work without location -> lock it.
+      $("#consent").hidden = true;
+      btn.disabled = false; btn.textContent = "Share my location";
+      showLock(err.code);
+    },
+    { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 }
+  );
+}
+
+// ---------- lock screen: the app needs the location ----------
+// reason: 1 = denied by the user, 2 = position unavailable, 3 = timeout, "unsupported" = no https/geolocation
+function showLock(reason) {
+  const denied = reason === 1;
+  $("#locked-title").textContent = denied ? "Location required" : "We can't find your location";
+  $("#locked-text").innerHTML = reason === "unsupported"
+    ? "OfferzCrave needs your location, but this browser can't share it here. Please open the app over a secure (https) connection in an up-to-date browser."
+    : denied
+      ? "OfferzCrave finds cheap meals, shopping offers and events <b>near you</b>, so it can't work without your location. Please allow location access to continue."
+      : "OfferzCrave needs your location to find deals near you. Please check that location services are switched on, then try again.";
+  $("#locked-steps").hidden = !denied;
+  $("#locked-msg").textContent = "";
+  $("#locked").hidden = false;
+}
+function hideLock() { $("#locked").hidden = true; }
+
+// Location is available (again): continue where the user was.
+function onLocationGranted(pos) {
+  hideLock();
+  if ($("#auth").hidden) return start(pos.lat, pos.lng); // in the app
+  // still registering: remember it, prepare the map and (if the email is confirmed) the offers
+  auth.position = pos;
+  auth.positionPromise = Promise.resolve(pos);
+  if (!auth.prefetched) map.setView([pos.lat, pos.lng], 14, { animate: false });
+  prefetchOffers();
+}
+
+// "Try again" on the lock screen. Browsers don't show the prompt again after a denial, so this
+// only works once the user has allowed location in the site settings.
+$("#locked-retry").addEventListener("click", async () => {
+  const done = busy($("#locked-retry"), "Checking…");
+  const pos = await currentPosition();
+  done();
+  if (pos) return onLocationGranted(pos);
+  $("#locked-msg").textContent = auth.locationError === 1
+    ? "Location is still blocked. Change it in the site settings (steps above), then tap Try again."
+    : "Still no location. Please check your location settings and try again.";
+});
+
+// If the user changes the permission in the browser while the lock is shown, react right away.
+navigator.permissions?.query({ name: "geolocation" }).then((status) => {
+  status.onchange = async () => {
+    if (status.state === "denied") return showLock(1);
+    if (status.state === "granted" && !$("#locked").hidden) {
+      const pos = await currentPosition();
+      if (pos) onLocationGranted(pos);
+    }
+  };
+}).catch(() => {});
+
+$("#share").addEventListener("click", () => requestLocation());
+
+// ---------- registration (university email + code) ----------
+const TOKEN_KEY = "offerzcrave_token";
+// carry over a login saved under the app's old name
+if (!localStorage.getItem(TOKEN_KEY) && localStorage.getItem("studentdeals_token")) {
+  localStorage.setItem(TOKEN_KEY, localStorage.getItem("studentdeals_token"));
+  localStorage.removeItem("studentdeals_token");
+}
+const auth = { email: "", position: null, positionPromise: null, prefetchToken: null, prefetched: false };
+
+function showAuth() {
+  $("#auth").hidden = false;
+  $("#consent").hidden = true;
+  authStep("email");
+}
+
+function authStep(step) {
+  for (const el of document.querySelectorAll(".auth-step")) el.hidden = el.dataset.step !== step;
+  for (const el of document.querySelectorAll(".auth-msg")) el.textContent = "";
+  const focus = { email: "#auth-email", code: "#auth-code" }[step];
+  if (focus) setTimeout(() => $(focus).focus(), 50);
+}
+
+async function postJson(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `Something went wrong (${r.status})`);
+  return j;
+}
+
+function busy(button, text) {
+  const old = button.textContent;
+  button.disabled = true;
+  button.innerHTML = `<span class="spinner"></span>${esc(text)}`;
+  return () => { button.disabled = false; button.textContent = old; };
+}
+
+// Step 1: email -> Parallel Decisions checks it's academic -> code is sent
+async function requestCode() {
+  const msg = $("#auth-email-msg");
+  const email = $("#auth-email").value.trim();
+  if (!email) return;
+  const done = busy($("#auth-email-btn"), "Checking your email…");
+  try {
+    const j = await postJson("api/register/start", { email });
+    auth.prefetchToken = j.prefetchToken;
+    prefetchOffers(); // offers load while the user checks their inbox
+    auth.email = email.toLowerCase();
+    $("#auth-sent-to").textContent = auth.email;
+    $("#auth-dev").hidden = !j.devMode;
+    $("#auth-code").value = "";
+    authStep("code");
+    auth.positionPromise ||= currentPosition(); // ask for location now, not when "Verify" is tapped
+  } catch (e) {
+    msg.textContent = e.message;
+  } finally { done(); }
+}
+$("#auth-email-form").addEventListener("submit", (e) => { e.preventDefault(); requestCode(); });
+
+// Location for the new account (the "current location"). null if the user doesn't share it;
+// the reason is kept in auth.locationError (1 = denied, 2 = unavailable, 3 = timeout, "unsupported").
+function currentPosition() {
+  const p = new URLSearchParams(location.search);
+  if (p.has("lat") && p.has("lng")) return Promise.resolve({ lat: Number(p.get("lat")), lng: Number(p.get("lng")) });
+  if (!navigator.geolocation || !window.isSecureContext) { auth.locationError = "unsupported"; return Promise.resolve(null); }
+  return new Promise((resolve) => navigator.geolocation.getCurrentPosition(
+    (pos) => { auth.locationError = null; resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }); },
+    (err) => { auth.locationError = err.code; resolve(null); },
+    { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 }
+  ));
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Step 2: code -> account is created with email + current location
+async function verifyCode() {
+  const msg = $("#auth-code-msg");
+  const code = $("#auth-code").value.replace(/\D/g, "");
+  if (code.length !== 6) { msg.textContent = "Please enter the 6-digit code from the email."; return; }
+  const done = busy($("#auth-code-btn"), "Verifying…");
+  try {
+    // Wait at most 2.5 s for the location; verification never waits on GPS.
+    auth.positionPromise ||= currentPosition();
+    const pos = await Promise.race([auth.positionPromise, sleep(2500).then(() => undefined)]);
+    if (pos) auth.position = pos;
+    const j = await postJson("api/register/verify", { email: auth.email, code, ...(pos || {}) });
+    localStorage.setItem(TOKEN_KEY, j.token);
+    authStep("success");
+    updateReadyLine();
+    // Location arrived late: add it to the account in the background.
+    if (pos === undefined) auth.positionPromise.then((late) => {
+      if (!late) return;
+      auth.position = late;
+      fetch("api/me/location", { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${j.token}` }, body: JSON.stringify(late) });
+    });
+  } catch (e) {
+    msg.textContent = e.message;
+  } finally { done(); }
+}
+$("#auth-code-form").addEventListener("submit", (e) => { e.preventDefault(); verifyCode(); });
+$("#auth-code").addEventListener("input", (e) => { e.target.value = e.target.value.replace(/\D/g, "").slice(0, 6); });
+
+$("#auth-resend").addEventListener("click", async () => {
+  const msg = $("#auth-code-msg");
+  try {
+    const j = await postJson("api/register/start", { email: auth.email });
+    auth.prefetchToken = j.prefetchToken || auth.prefetchToken;
+    msg.textContent = "A new code is on its way.";
+  }
+  catch (e) { msg.textContent = e.message; }
+});
+$("#auth-change").addEventListener("click", () => authStep("email"));
+
+// Step 3: "Verification succeeded!" -> "Let's go" opens the app
+$("#auth-go").addEventListener("click", async () => {
+  if (auth.prefetched) { // map and offers were prepared in the background
+    $("#auth").hidden = true;
+    selectTab("meals");
+    map.invalidateSize();
+    return;
+  }
+  // Location still on its way? Use the request that's already running instead of asking again.
+  if (!auth.position && auth.positionPromise) {
+    const done = busy($("#auth-go"), "Finding your location…");
+    auth.position = (await Promise.race([auth.positionPromise, sleep(10000)])) || null;
+    done();
+  }
+  startMain(auth.position);
+});
+
+// The actual app: Meals tab, map on the user's location, 1.5 km search.
+// knownPosition = location already obtained during registration (no second prompt).
+async function startMain(knownPosition) {
+  $("#auth").hidden = true;
+  selectTab("meals"); // the app always opens on the Meals tab
+  // ?lat=..&lng=.. overrides GPS (for testing other cities)
+  const p = new URLSearchParams(location.search);
+  if (p.has("lat") && p.has("lng")) return start(Number(p.get("lat")), Number(p.get("lng")));
+  if (knownPosition) return start(knownPosition.lat, knownPosition.lng);
+  // Already allowed on an earlier visit -> no need to ask again.
+  const perm = await navigator.permissions?.query({ name: "geolocation" }).catch(() => null);
+  if (perm?.state === "granted") return requestLocation(true);
+  $("#consent").hidden = false; // ask when the app opens
+}
+
+// Loads the Meals/Items/Events offers behind the registration screen, as soon as both the
+// location and the search access (email passed the academic check) are there.
+async function prefetchOffers() {
+  if (auth.prefetched || !auth.prefetchToken) return;
+  const pos = await auth.positionPromise;
+  if (!pos || auth.prefetched) return; // no location shared: the normal location flow runs after "Let's go"
+  auth.prefetched = true;
+  auth.position = pos;
+  selectTab("meals");
+  start(pos.lat, pos.lng); // same as the app start: own location, 1.5 km, all three tabs
+}
+
+// "12 deals near you are ready." on the success screen (updates while they load).
+function updateReadyLine() {
+  const el = $("#auth-ready");
+  if (!auth.prefetched) { el.textContent = ""; return; }
+  const loading = Object.values(tabs).some((t) => t.loading);
+  const n = Object.values(tabs).reduce((sum, t) => sum + t.offers.length, 0);
+  el.innerHTML = loading
+    ? `<span class="spinner"></span>${n ? `${n} deals found so far, more loading…` : "Finding deals near you…"}`
+    : n ? `🎉 ${n} deals near you are ready.` : "No deals found nearby right now.";
+  if (loading && !$("#auth").hidden) setTimeout(updateReadyLine, 1000);
+}
+
+// Signed in already (token from an earlier registration)? Then straight into the app.
+// Otherwise: registration, and ask for the location right away so offers can be prepared early.
+async function init() {
+  const token = localStorage.getItem(TOKEN_KEY);
+  if (token) {
+    const r = await fetch("api/me", { headers: { Authorization: `Bearer ${token}` } }).catch(() => null);
+    if (r?.ok) return startMain();
+    localStorage.removeItem(TOKEN_KEY);
+  }
+  showAuth();
+  auth.positionPromise = currentPosition(); // location prompt immediately on page load
+  auth.positionPromise.then((pos) => {
+    if (!pos) return showLock(auth.locationError); // denied -> app is locked until location is allowed
+    if (!auth.prefetched) map.setView([pos.lat, pos.lng], 14, { animate: false });
+  });
+}
+init();

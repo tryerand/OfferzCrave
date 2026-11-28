@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#f72585" />
+  <title>OfferzCrave · student deals near you</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@400;600;700;800&display=swap" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body data-tab="meals">
+  <header class="top">
+    <div class="brand-row">
+      <div class="brand" aria-label="OfferzCrave"><span class="brand-flame">🔥</span><span class="brand-name">OfferzCrave</span></div>
+    </div>
+    <form class="search" id="search-meals" data-cat="meals">
+      <input type="search" placeholder="Search for Meals" enterkeyhint="search" autocomplete="off" />
+    </form>
+    <form class="search" id="search-items" data-cat="items" hidden>
+      <input type="search" placeholder="Search for Items" enterkeyhint="search" autocomplete="off" />
+    </form>
+    <form class="search" id="search-events" data-cat="events" hidden>
+      <input type="search" placeholder="Search for Events" enterkeyhint="search" autocomplete="off" />
+    </form>
+    <div class="where" id="where" hidden></div>
+  </header>
+
+  <!-- Lock screen: covers everything (also the registration) while location access is denied -->
+  <div class="locked" id="locked" hidden>
+    <div class="auth-card" role="alertdialog" aria-modal="true" aria-labelledby="locked-title" aria-describedby="locked-text">
+      <div class="auth-icon">📍🔒</div>
+      <h2 id="locked-title">Location required</h2>
+      <p id="locked-text">OfferzCrave finds cheap meals, shopping offers and events <b>near you</b>, so it can't work without your location. Please allow location access to continue.</p>
+      <ol class="locked-steps" id="locked-steps">
+        <li>Tap the <b>🔒</b> or <b>ⓘ</b> icon next to the web address.</li>
+        <li>Open <b>Permissions</b> (or <b>Site settings</b>) and set <b>Location</b> to <b>Allow</b>.</li>
+        <li>Make sure location services are switched on in your phone's settings.</li>
+      </ol>
+      <button id="locked-retry" class="primary" type="button">Try again</button>
+      <p class="auth-msg" id="locked-msg" role="alert"></p>
+    </div>
+  </div>
+
+  <!-- Registration: shown when the app opens until the user has verified a university email -->
+  <div class="auth" id="auth" hidden>
+    <div class="auth-blobs" aria-hidden="true"><i></i><i></i><i></i></div>
+    <div class="auth-card" role="dialog" aria-modal="true">
+      <form class="auth-step" data-step="email" id="auth-email-form" novalidate>
+        <div class="brand brand-big" aria-hidden="true"><span class="brand-flame">🔥</span><span class="brand-name">OfferzCrave</span></div>
+        <h2>Craving a deal? 🤤</h2>
+        <p>Cheap eats, fresh fits and epic events, only for students and right around the corner. Allow location, then sign up with your uni email.</p>
+        <div class="emoji-row" aria-hidden="true"><span>🍕</span><span>👟</span><span>🎧</span><span>🎬</span><span>🍜</span></div>
+        <input id="auth-email" type="email" inputmode="email" autocomplete="email" placeholder="name@university.edu" required />
+        <button id="auth-email-btn" class="primary" type="submit">Continue</button>
+        <p class="auth-msg" id="auth-email-msg" role="alert"></p>
+        <p class="fine">We check that your address belongs to a university using Parallel's web search, then email you a 6-digit code.</p>
+      </form>
+
+      <form class="auth-step" data-step="code" id="auth-code-form" hidden novalidate>
+        <div class="auth-icon">📬</div>
+        <h2>Check your inbox</h2>
+        <p>We sent a 6-digit code to <b id="auth-sent-to"></b>.</p>
+        <input id="auth-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••" class="code" required />
+        <button id="auth-code-btn" class="primary" type="submit">Verify</button>
+        <p class="auth-msg" id="auth-code-msg" role="alert"></p>
+        <p class="fine" id="auth-dev" hidden>Development mode: no email provider is set up, so the code is printed in the server log.</p>
+        <p class="auth-links"><button type="button" id="auth-resend">Resend code</button> · <button type="button" id="auth-change">Use another email</button></p>
+        <p class="fine">While you grab the code, we're already hunting deals near you 👀 Your location is saved with your account.</p>
+      </form>
+
+      <div class="auth-step" data-step="success" hidden>
+        <div class="auth-icon party">🥳</div>
+        <h2>Verification succeeded!</h2>
+        <p>You're in. Time to feed the craving.</p>
+        <p class="auth-ready" id="auth-ready"></p>
+        <button id="auth-go" class="primary" type="button">Let's go</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Shown when the app opens, until the user shares their location -->
+  <div class="consent" id="consent" hidden>
+    <div class="consent-card" role="dialog" aria-modal="true" aria-labelledby="consent-title">
+      <div class="consent-icon">📍</div>
+      <h2 id="consent-title">Find deals near you</h2>
+      <p>Share your location to see cheap meals, shopping offers and events around you right now.</p>
+      <button id="share" class="primary">Share my location</button>
+      <p class="consent-msg" id="consent-msg"></p>
+      <p class="fine">Your location is only used to search for offers nearby. It is sent to this app's server and to Parallel's web search; results are cached for a few hours by approximate area (about 1 km).</p>
+    </div>
+  </div>
+
+  <!-- Full-screen map: offers are the pins; tap one for its details -->
+  <main class="layout">
+    <div class="map-wrap">
+      <div id="map"></div>
+      <div class="legend" aria-label="How easy to claim">
+        <span><i class="dot green"></i>Easy</span><span><i class="dot orange"></i>Medium</span><span><i class="dot red"></i>Hard</span>
+      </div>
+      <div class="map-notes">
+        <div id="demo" class="demo" hidden>Demo mode: add <code>PARALLEL_API_KEY</code> to <code>.env</code> for live deals.</div>
+        <div id="status" class="status" role="status" aria-live="polite"></div>
+      </div>
+    </div>
+  </main>
+
+  <nav class="tabs" role="tablist">
+    <button role="tab" class="tab" data-cat="meals" aria-selected="true"><i>🍔</i><span>Meals</span><b data-count="meals"></b></button>
+    <button role="tab" class="tab" data-cat="items" aria-selected="false"><i>🛍️</i><span>Items</span><b data-count="items"></b></button>
+    <button role="tab" class="tab" data-cat="events" aria-selected="false"><i>🎉</i><span>Events</span><b data-count="events"></b></button>
+  </nav>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,5 @@
+Find all cheap meal offers exclusively for students available now close to [My Location]. Return description, easiness to claim the offer (as a rating: green - easy, orange - middle, red - hard), the emoji best representing the offer, and URL for each offer.
+
+Find the best shopping offers, such as tech, clothes, footwear, fashion, everyday needs, exclusively for students available now close to [My Location]. Return description, easiness to claim the offer (as a rating: green - easy, orange - middle, red - hard), the emoji best representing the offer, and URL for each offer.
+
+Find all event offers exclusively for students available now close to [My Location]. Return description, easiness to claim the offer (as a rating: green - easy, orange - middle, red - hard), the emoji best representing the offer, and URL for each offer.

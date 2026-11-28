@@ -1,0 +1,5 @@
+.env
+.cache.json
+node_modules/
+users.json
+.claude/

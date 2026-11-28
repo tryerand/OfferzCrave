@@ -1,0 +1,11 @@
+{
+  "name": "offerzcrave",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "OfferzCrave: map of nearby student offers (meals, items, events) found with the Parallel API",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": { "node": ">=18" }
+}
