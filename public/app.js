@@ -77,6 +77,66 @@ let meMarker = null;
 map.on("popupopen", () => $(".legend").classList.add("hidden-by-popup"));
 map.on("popupclose", () => $(".legend").classList.remove("hidden-by-popup"));
 
+// ---------- swiping on an offer panel moves the map (and the panel with it) ----------
+// Leaflet keeps touches on a popup away from the map, so the panel handles its own drag:
+// each finger/mouse movement pans the map by the same amount; a quick flick keeps gliding.
+// The photo slideshow keeps its native sideways swipe (touch-action: pan-x -> pointercancel here).
+function enablePanelSwipe(el) {
+  if (!el || el._swipe) return;
+  el._swipe = true;
+  let start = null, last = null, moved = false, samples = [];
+  el.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (e.target.closest(".slides-nav")) return; // photo arrows are plain buttons
+    start = last = { x: e.clientX, y: e.clientY };
+    moved = false;
+    el._dragged = false;
+    samples = [{ x: e.clientX, y: e.clientY, t: e.timeStamp }];
+    // catch a map that is still gliding (only the pan animation: map.stop() would reset the view
+    // to a stale centre with this map's fractional zoom)
+    map._panAnim?.stop();
+  });
+  el.addEventListener("pointermove", (e) => {
+    if (!start) return;
+    if (!moved) {
+      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) < 6) return; // still a tap
+      moved = true;
+      try { el.setPointerCapture(e.pointerId); } catch {} // keeps following the finger outside the panel
+      el.classList.add("dragging");
+    }
+    map.panBy([last.x - e.clientX, last.y - e.clientY], { animate: false });
+    last = { x: e.clientX, y: e.clientY };
+    samples.push({ x: e.clientX, y: e.clientY, t: e.timeStamp });
+    samples = samples.filter((s) => e.timeStamp - s.t <= 100);
+  });
+  const finish = (e, flick) => {
+    if (!start) return;
+    if (moved && flick && samples.length > 1) {
+      const a = samples[0], b = samples[samples.length - 1];
+      const dt = b.t - a.t;
+      if (dt >= 20) { // too short to judge the speed -> no glide
+        const vx = (b.x - a.x) / dt, vy = (b.y - a.y) / dt; // px per ms
+        let gx = -vx * 220, gy = -vy * 220;
+        const len = Math.hypot(gx, gy), MAX_GLIDE = 350; // a hard flick glides at most 350 px
+        if (len > MAX_GLIDE) { gx *= MAX_GLIDE / len; gy *= MAX_GLIDE / len; }
+        if (Math.hypot(vx, vy) > 0.3) map.panBy([gx, gy], { animate: true, duration: 0.45, easeLinearity: 0.2 });
+      }
+    }
+    el._dragged = moved; // the click that follows a swipe must not open a link
+    el.classList.remove("dragging");
+    start = null;
+  };
+  el.addEventListener("pointerup", (e) => finish(e, true));
+  el.addEventListener("pointercancel", (e) => finish(e, false)); // e.g. the slideshow took over a sideways swipe
+  el.addEventListener("click", (e) => {
+    if (!el._dragged) return;
+    el._dragged = false;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
+}
+map.on("popupopen", (e) => enablePanelSwipe(e.popup.getElement()));
+
 fetch("api/config").then((r) => r.json()).then((c) => { if (c.demo) $("#demo").hidden = false; });
 
 function pinIcon(emoji, ease, isNew) {

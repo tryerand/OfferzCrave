@@ -151,9 +151,16 @@ button { font-family: inherit; }
 .offer .venue { font-size: 13px; color: var(--muted); font-weight: 800; margin-bottom: 7px; }
 .offer .desc { margin: 8px 0 6px; font-size: 13.5px; font-weight: 600; line-height: 1.45;
   display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+/* swiping on the offer panel moves the map: the browser must not scroll/zoom the page there */
+.leaflet-popup-content-wrapper, .leaflet-popup-tip-container { touch-action: none; }
+.leaflet-popup.dragging { cursor: grabbing; user-select: none; -webkit-user-select: none; }
+.leaflet-popup.dragging a, .leaflet-popup.dragging img { pointer-events: none; }
+
 /* photo slideshow under the description (swipe, or use the arrows) */
 .slides { position: relative; margin: 8px 0 6px; border-radius: 14px; overflow: hidden; background: var(--soft); }
-.slides-track { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.slides-track { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; -webkit-overflow-scrolling: touch;
+  touch-action: pan-x; /* sideways = next photo (browser); up/down = moves the map (our swipe handler) */ }
+.slides-track img { -webkit-user-drag: none; user-select: none; }
 .slides-track::-webkit-scrollbar { display: none; }
 .slide { flex: 0 0 100%; aspect-ratio: 16 / 10; scroll-snap-align: center; display: block; }
 .slide img { width: 100%; height: 100%; object-fit: cover; display: block; }
