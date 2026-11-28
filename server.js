@@ -236,6 +236,81 @@ async function withCoords(offers, center, radiusKm) {
   return out;
 }
 
+// --- photos of the venue (Parallel Image Search) ---------------------------
+// Prompt per offer: "Find images of [company], return URLs". Results are filtered for relevance
+// (title or source page must mention the venue) and cached per venue + city.
+const IMAGE_MODE = process.env.PARALLEL_IMAGE_MODE || "advanced"; // fast (~1 s, $1/1k) | advanced (~3 s, $5/1k)
+const IMAGE_TTL_MS = 7 * 24 * 3600_000;     // found photos: keep a week
+const IMAGE_EMPTY_TTL_MS = 24 * 3600_000;   // nothing found: try again after a day
+const imageCacheFile = path.join(__dirname, ".images-cache.json");
+let imageCache = {};
+try { imageCache = JSON.parse(fs.readFileSync(imageCacheFile, "utf8")); } catch {}
+const saveImageCache = () => fs.writeFile(imageCacheFile, JSON.stringify(imageCache), () => {});
+const imageInflight = new Map();
+
+// Words that don't identify a venue on their own.
+const GENERIC_WORDS = new Set(["the", "and", "bar", "cafe", "caffe", "shop", "store", "restaurant", "ristorante", "via", "street",
+  "di", "da", "del", "della", "dei", "la", "le", "il", "lo", "of", "at", "in", "on", "student", "students", "university", "universita"]);
+const venueWords = (venue) => [...new Set(plain(venue).split(/[^a-z0-9]+/).filter((w) => w.length >= 3 && !GENERIC_WORDS.has(w)))];
+const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
+
+// At least 60 % of the venue's distinctive words must appear in the image title, page URL or image URL.
+function isRelevantImage(r, words) {
+  if (!words.length) return true;
+  const hay = plain(`${r.title} ${safeDecode(r.source_page_url || "")} ${safeDecode(r.image_url || "")}`);
+  return words.filter((w) => hay.includes(w)).length / words.length >= 0.6;
+}
+
+async function searchImages(venue, address) {
+  const { city } = addressParts(address);
+  const queries = [...new Set([venue, city ? `${venue} ${city}` : ""].filter(Boolean))];
+  const res = await fetch("https://api.parallel.ai/v1/images/search", {
+    method: "POST",
+    headers: { "x-api-key": API_KEY, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      mode: IMAGE_MODE,
+      objective: `Find images of ${venue}, return URLs`,
+      search_queries: queries,
+      advanced_settings: { max_results: 10 },
+    }),
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!res.ok) throw new Error(`Parallel Images ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  const results = (await res.json()).results || [];
+  const words = venueWords(venue);
+  const seen = new Set();
+  const images = results
+    .filter((r) => /^https:\/\//i.test(r.image_url || "")) // the app runs on https: no mixed content
+    .filter((r) => !(r.width && r.width < 240))            // skip icons and thumbnails
+    .filter((r) => isRelevantImage(r, words))
+    .filter((r) => !seen.has(r.image_url) && seen.add(r.image_url))
+    .slice(0, 6)
+    .map((r) => ({ url: r.image_url, page: r.source_page_url, title: r.title || venue }));
+  console.log(`[images] ${venue}: ${results.length} returned, ${images.length} kept`);
+  return images;
+}
+
+async function imagesFor(venue, address) {
+  const key = `${plain(venue)}|${plain(addressParts(address).city)}`;
+  const hit = imageCache[key];
+  if (hit && Date.now() - hit.at < (hit.images.length ? IMAGE_TTL_MS : IMAGE_EMPTY_TTL_MS)) return hit.images;
+  if (!imageInflight.has(key)) {
+    imageInflight.set(key, searchImages(venue, address)
+      .then((images) => { imageCache[key] = { at: Date.now(), images }; saveImageCache(); return images; })
+      .finally(() => imageInflight.delete(key)));
+  }
+  return imageInflight.get(key);
+}
+
+async function readBody(req) {
+  let body = "";
+  for await (const chunk of req) {
+    body += chunk;
+    if (body.length > 50_000) throw Object.assign(new Error("Request too large"), { status: 413 });
+  }
+  try { return JSON.parse(body || "{}"); } catch { throw Object.assign(new Error("Invalid JSON"), { status: 400 }); }
+}
+
 // --- demo data (used when no API key is configured) -------------------------
 function demoOffers(category, center) {
   const c = center;
@@ -280,6 +355,27 @@ http.createServer(async (req, res) => {
 
     // GET /api/offers?category=meals|items|events&lat=..&lng=..&radius_km=..[&q=..] -> one live Parallel search
     // lat/lng = centre of the visible map, radius_km = half the visible map distance.
+    // POST /api/images { items: [{ venue, address }] } -> { images: { "venue|address": [{ url, page, title }] } }
+    // Called by the app once a tab has loaded its offers.
+    if (url.pathname === "/api/images" && req.method === "POST") {
+      if (!auth.canSearch(req)) return send(res, 401, { error: "Please sign in with your university email." });
+      const body = await readBody(req);
+      const items = (Array.isArray(body.items) ? body.items : []).slice(0, 30)
+        .map((i) => ({ venue: String(i?.venue || "").trim().slice(0, 120), address: String(i?.address || "").trim().slice(0, 200) }))
+        .filter((i) => i.venue);
+      if (DEMO) return send(res, 200, { images: {} });
+      const out = {};
+      let next = 0;
+      // at most 4 image searches at a time
+      await Promise.all(Array.from({ length: 4 }, async () => {
+        while (next < items.length) {
+          const it = items[next++];
+          out[`${it.venue}|${it.address}`] = await imagesFor(it.venue, it.address).catch((e) => { console.error(`[images] ${it.venue}: ${e.message}`); return []; });
+        }
+      }));
+      return send(res, 200, { images: out });
+    }
+
     if (url.pathname === "/api/offers") {
       if (!auth.canSearch(req)) return send(res, 401, { error: "Please sign in with your university email." });
       const category = url.searchParams.get("category");

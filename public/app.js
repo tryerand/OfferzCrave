@@ -133,31 +133,109 @@ function render() {
   }
   const list = visibleOffers();
   for (const o of list) {
-    const url = safeUrl(o.url);
     const ease = EASE[o.ease] ? o.ease : "orange";
     const emoji = o.emoji || CATS[cat].icon; // the emoji Parallel picked for this offer
-    // "Take me there": Google Maps route from the user's current location to the pin (walking).
-    const route = `https://www.google.com/maps/dir/?api=1&destination=${Number(o.latitude).toFixed(6)},${Number(o.longitude).toFixed(6)}&travelmode=walking`;
-    const goBtn = `<a class="go-btn" href="${route}" target="_blank" rel="noopener">🧭 Take me there</a>`;
-    const tags = [`<span class="ease ${ease}" title="${esc(o.ease_reason)}">${EASE[ease]}</span>`,
-      o._new && `<span class="tag new">New from search</span>`,
-      o.price_or_discount && `<span class="tag price">${esc(o.price_or_discount)}</span>`,
-      o.valid_until && `<span class="tag">⏳ ${esc(o.valid_until)}</span>`].filter(Boolean).join("");
-    const details = `<div class="offer ${ease}">
-        <h4>${esc(emoji)} ${esc(o.title)}</h4>
-        <div class="venue">${esc(o.venue)}</div>
-        <div class="meta">${tags}</div>
-        ${o.description ? `<p class="desc">${esc(o.description)}</p>` : ""}
-        ${o.ease_reason ? `<div class="claim"><b>How to claim:</b> ${esc(o.ease_reason)}</div>` : ""}
-        <div class="addr">📍 ${esc(o.address)}</div>
-        <div class="card-actions">${goBtn}${url ? `<a class="src-link" href="${esc(url)}" target="_blank" rel="noopener">Source ↗</a>` : ""}</div>
-      </div>`;
     const m = L.marker([o.latitude, o.longitude], { icon: pinIcon(emoji, ease, o._new), title: o.title, alt: o.title })
-      .bindPopup(details, { maxWidth: 290, minWidth: 240, autoPanPadding: L.point(14, 70) });
+      // content is built when the popup opens, so photos that arrive later are included
+      .bindPopup(() => offerDetails(o, cat), { maxWidth: 290, minWidth: 240, autoPanPadding: L.point(14, 70) });
+    o._marker = m;
     m.addTo(layer);
     state.markers.push(m);
   }
   renderStatus(list.length);
+}
+
+// Details shown when an offer's pin is tapped.
+function offerDetails(o, cat) {
+  const url = safeUrl(o.url);
+  const ease = EASE[o.ease] ? o.ease : "orange";
+  const emoji = o.emoji || CATS[cat].icon;
+  // "Take me there": Google Maps route from the user's current location to the pin (walking).
+  const route = `https://www.google.com/maps/dir/?api=1&destination=${Number(o.latitude).toFixed(6)},${Number(o.longitude).toFixed(6)}&travelmode=walking`;
+  const goBtn = `<a class="go-btn" href="${route}" target="_blank" rel="noopener">🧭 Take me there</a>`;
+  const tags = [`<span class="ease ${ease}" title="${esc(o.ease_reason)}">${EASE[ease]}</span>`,
+    o._new && `<span class="tag new">New from search</span>`,
+    o.price_or_discount && `<span class="tag price">${esc(o.price_or_discount)}</span>`,
+    o.valid_until && `<span class="tag">⏳ ${esc(o.valid_until)}</span>`].filter(Boolean).join("");
+  return `<div class="offer ${ease}">
+      <h4>${esc(emoji)} ${esc(o.title)}</h4>
+      <div class="venue">${esc(o.venue)}</div>
+      <div class="meta">${tags}</div>
+      ${o.description ? `<p class="desc">${esc(o.description)}</p>` : ""}
+      ${slideshow(o)}
+      ${o.ease_reason ? `<div class="claim"><b>How to claim:</b> ${esc(o.ease_reason)}</div>` : ""}
+      <div class="addr">📍 ${esc(o.address)}</div>
+      <div class="card-actions">${goBtn}${url ? `<a class="src-link" href="${esc(url)}" target="_blank" rel="noopener">Source ↗</a>` : ""}</div>
+    </div>`;
+}
+
+// ---------- photo slideshow (Parallel Image Search) ----------
+// o._images: undefined = not requested, null = loading, [] = none found, [{url, page, title}] = photos
+function slideshow(o) {
+  if (o._images === null) return `<div class="slides loading"><span class="spinner"></span>Loading photos…</div>`;
+  const imgs = (o._images || []).filter((im) => safeUrl(im.url));
+  if (!imgs.length) return "";
+  const slides = imgs.map((im) => {
+    const page = safeUrl(im.page);
+    const img = `<img src="${esc(im.url)}" alt="${esc(im.title)}" loading="lazy" referrerpolicy="no-referrer" onerror="slideFailed(this)">`;
+    return page ? `<a class="slide" href="${esc(page)}" target="_blank" rel="noopener" title="${esc(im.title)}">${img}</a>` : `<div class="slide">${img}</div>`;
+  }).join("");
+  return `<div class="slides${imgs.length < 2 ? " single" : ""}">
+      <div class="slides-track">${slides}</div>
+      <button type="button" class="slides-nav prev" aria-label="Previous photo">‹</button>
+      <button type="button" class="slides-nav next" aria-label="Next photo">›</button>
+      <span class="slides-count">1 / ${imgs.length}</span>
+    </div>`;
+}
+
+// A photo that can't be loaded (blocked, deleted) is removed; no photos left -> no slideshow.
+window.slideFailed = (img) => {
+  const box = img.closest(".slides");
+  img.closest(".slide")?.remove();
+  if (box) updateSlideCount(box);
+};
+function updateSlideCount(box) {
+  const track = box.querySelector(".slides-track");
+  const n = track.children.length;
+  if (!n) return box.remove();
+  const i = Math.min(n, Math.round(track.scrollLeft / Math.max(1, track.clientWidth)) + 1);
+  box.querySelector(".slides-count").textContent = `${i} / ${n}`;
+  box.classList.toggle("single", n < 2);
+}
+// arrows (delegated, popups are re-created on every open)
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest(".slides-nav");
+  if (!btn) return;
+  const track = btn.closest(".slides").querySelector(".slides-track");
+  track.scrollBy({ left: (btn.classList.contains("next") ? 1 : -1) * track.clientWidth, behavior: "smooth" });
+});
+// counter follows swiping (scroll events don't bubble, so listen in the capture phase)
+document.addEventListener("scroll", (e) => {
+  if (e.target.classList?.contains("slides-track")) updateSlideCount(e.target.closest(".slides"));
+}, true);
+
+// Once a tab has its offers: one image search per venue (server caches them per venue + city).
+async function loadImages(cat) {
+  const need = tabs[cat].offers.filter((o) => o._images === undefined && o.venue);
+  if (!need.length) return;
+  need.forEach((o) => { o._images = null; });
+  refreshOpenPopup(need);
+  const items = [...new Map(need.map((o) => [`${o.venue}|${o.address || ""}`, { venue: o.venue, address: o.address || "" }])).values()];
+  let images = {};
+  try {
+    const session = localStorage.getItem(TOKEN_KEY);
+    const r = await fetch("api/images", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${session || auth.prefetchToken || ""}` },
+      body: JSON.stringify({ items }),
+    });
+    if (r.ok) images = (await r.json()).images || {};
+  } catch {}
+  need.forEach((o) => { o._images = images[`${o.venue}|${o.address || ""}`] || []; });
+  refreshOpenPopup(need);
+}
+function refreshOpenPopup(offers) {
+  for (const o of offers) if (o._marker?.isPopupOpen()) o._marker.setPopupContent(() => offerDetails(o, state.tab));
 }
 
 // ---------- search area (= what the map shows) ----------
@@ -215,6 +293,7 @@ async function loadGeneral(cat) {
   }
   t.loading = false;
   render();
+  if (!t.error) loadImages(cat); // tab finished loading -> find photos of each venue
 }
 
 // Background search for the text in a tab's search box. New offers (by string similarity) are added to the map.
@@ -238,6 +317,7 @@ async function searchMore(cat, q) {
       }
     }
     t.search = { q, running: false, added, error: false };
+    if (added) loadImages(cat); // photos for the newly found offers too
   } catch {
     if (id !== t.searchId) return;
     t.search = { q, running: false, added: 0, error: true };
