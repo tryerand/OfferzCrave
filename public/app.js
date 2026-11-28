@@ -853,8 +853,8 @@ function updateInstallButtons() {
   const show = !isInstalled() && (!!installPrompt || isIOS);
   document.querySelectorAll(".install-btn").forEach((b) => { b.hidden = !show; });
 }
-window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installPrompt = e; updateInstallButtons(); });
-window.addEventListener("appinstalled", () => { installPrompt = null; updateInstallButtons(); });
+window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installPrompt = e; updateInstallButtons(); updateInstallScreen(); });
+window.addEventListener("appinstalled", () => { installPrompt = null; updateInstallButtons(); installDone(); });
 document.addEventListener("click", async (e) => {
   if (!e.target.closest(".install-btn")) return;
   if (installPrompt) {
@@ -869,4 +869,57 @@ document.addEventListener("click", async (e) => {
 $("#ios-install-close").addEventListener("click", () => { $("#ios-install").hidden = true; });
 updateInstallButtons();
 
-init();
+// ---------- install link: …/offerzcrave/?install (the QR code on the flyer) ----------
+// Opens straight on an install screen instead of the sign-up, and asks for nothing (no location, no
+// email) until the user either installs or chooses to continue in the browser.
+const ua = navigator.userAgent;
+const inIOSSafari = isIOS && /safari/i.test(ua) && !/crios|fxios|edgios|opios|gsa\/|instagram|fban|fbav|line\/|whatsapp|snapchat|tiktok/i.test(ua);
+let installFallbackTimer = null;
+
+function showInstallScreen() {
+  $("#install-screen").hidden = false;
+  $("#install-ios").hidden = !isIOS;
+  $("#install-android").hidden = isIOS;
+  $("#install-ios-hint").hidden = !isIOS || inIOSSafari;
+  updateInstallScreen();
+}
+function updateInstallScreen() {
+  if ($("#install-screen").hidden || isIOS) return;
+  const btn = $("#install-now"), note = $("#install-note");
+  if (installPrompt) { // the browser can install it: one tap
+    clearTimeout(installFallbackTimer);
+    btn.hidden = false; btn.disabled = false; btn.textContent = "📲 Install app"; note.textContent = "";
+    return;
+  }
+  // the browser's install offer usually arrives within a moment; if not, explain the menu route
+  btn.disabled = true; btn.textContent = "Getting ready…";
+  clearTimeout(installFallbackTimer);
+  installFallbackTimer = setTimeout(() => {
+    if (installPrompt) return;
+    btn.hidden = true;
+    note.innerHTML = "Open your browser’s menu <b>⋮</b> and choose <b>Install app</b> (or <b>Add to Home screen</b>).";
+  }, 3000);
+}
+function installDone() {
+  if ($("#install-screen").hidden) return;
+  $("#install-android").hidden = true;
+  $("#install-ios").hidden = true;
+  $("#install-done").hidden = false;
+}
+$("#install-now").addEventListener("click", async () => {
+  if (!installPrompt) return;
+  installPrompt.prompt();
+  const choice = await installPrompt.userChoice.catch(() => null);
+  installPrompt = null;
+  updateInstallButtons();
+  if (choice?.outcome === "accepted") installDone(); else updateInstallScreen();
+});
+$("#install-skip").addEventListener("click", () => {
+  $("#install-screen").hidden = true;
+  history.replaceState(null, "", location.pathname); // drop ?install, so a reload is the normal app
+  init();
+});
+
+// Opened from the install link and not already running as the installed app -> install screen first.
+if (new URLSearchParams(location.search).has("install") && !isInstalled()) showInstallScreen();
+else init();

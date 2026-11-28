@@ -4,3 +4,4 @@ node_modules/
 users.json
 .claude/
 .images-cache.json
+presentation/

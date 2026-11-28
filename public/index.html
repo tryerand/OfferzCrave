@@ -38,6 +38,30 @@
     <div class="where" id="where" hidden></div>
   </header>
 
+  <!-- Install link (…/offerzcrave/?install, e.g. from the QR code): straight to installing, before sign-up or location -->
+  <div class="install-screen" id="install-screen" hidden>
+    <div class="auth-blobs" aria-hidden="true"><i></i><i></i><i></i></div>
+    <div class="auth-card" role="dialog" aria-modal="true" aria-labelledby="install-title">
+      <img class="ios-install-icon" src="icons/apple-touch-icon.png" alt="" width="96" height="96" />
+      <h2 id="install-title">Get OfferzCrave</h2>
+      <p>Cheap meals, shopping deals and events for students, on one map, right where you are.</p>
+      <div id="install-android" hidden>
+        <button class="primary" id="install-now" type="button">📲 Install app</button>
+        <p class="install-note" id="install-note"></p>
+      </div>
+      <div id="install-ios" hidden>
+        <ol class="locked-steps">
+          <li>Tap the <b>Share</b> button <span aria-hidden="true">⬆️</span> in Safari’s toolbar.</li>
+          <li>Scroll down and choose <b>Add to Home Screen</b>.</li>
+          <li>Tap <b>Add</b>. Done!</li>
+        </ol>
+        <p class="install-note" id="install-ios-hint" hidden>Opened inside another app? Tap <b>⋯</b> and choose <b>Open in Safari</b> first.</p>
+      </div>
+      <p class="install-done" id="install-done" hidden>✅ Installed! Open <b>OfferzCrave</b> from your home screen.</p>
+      <p class="auth-links"><button type="button" id="install-skip">Continue in the browser instead</button></p>
+    </div>
+  </div>
+
   <!-- iPhone: there is no install prompt, so show how to add OfferzCrave to the home screen -->
   <div class="ios-install" id="ios-install" hidden>
     <div class="auth-card" role="dialog" aria-modal="true" aria-labelledby="ios-install-title">
