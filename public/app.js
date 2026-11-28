@@ -77,42 +77,88 @@ let meMarker = null;
 map.on("popupopen", () => $(".legend").classList.add("hidden-by-popup"));
 map.on("popupclose", () => $(".legend").classList.remove("hidden-by-popup"));
 
-// ---------- swiping on an offer panel moves the map (and the panel with it) ----------
-// Leaflet keeps touches on a popup away from the map, so the panel handles its own drag:
-// each finger/mouse movement pans the map by the same amount; a quick flick keeps gliding.
+// ---------- touch gestures ----------
+// On the map itself Leaflet handles one-finger panning and two-finger pinch zoom.
+// Added here:
+//  1) On an offer panel (Leaflet keeps touches on a popup away from the map):
+//     one finger = move the map (the panel moves with it), two fingers = pinch zoom.
+//  2) Everywhere (map and panel): tap, then tap again and drag: down = zoom in, up = zoom out.
+//     A plain double tap (no drag) zooms in one level.
 // The photo slideshow keeps its native sideways swipe (touch-action: pan-x -> pointercancel here).
-function enablePanelSwipe(el) {
-  if (!el || el._swipe) return;
-  el._swipe = true;
-  let start = null, last = null, moved = false, samples = [];
+const mapEl = map.getContainer();
+const clampZoom = (z) => Math.max(map.getMinZoom(), Math.min(map.getMaxZoom(), z));
+const toPoint = (x, y) => map.mouseEventToContainerPoint({ clientX: x, clientY: y });
+// Stop a map that is still gliding: only the pan animation (map.stop() would reset the view to a
+// stale centre with this map's fractional zoom).
+const stopGlide = () => map._panAnim?.stop();
+
+// The click that follows a gesture must not open a link or close the panel.
+let swallowClicksUntil = 0;
+const swallowNextClick = (e) => { swallowClicksUntil = e.timeStamp + 400; };
+mapEl.addEventListener("click", (e) => {
+  if (e.timeStamp > swallowClicksUntil) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}, true);
+
+// 1) offer panel: one finger moves the map, two fingers zoom
+function enablePanelGestures(el) {
+  if (!el || el._gestures) return;
+  el._gestures = true;
+  const pts = new Map(); // pointerId -> { x, y } of the fingers on the panel
+  let pan = null;        // { last, start, moved, samples }
+  let pinch = null;      // { d0, z0 }
+  const fingers = () => [...pts.values()];
+  const spread = () => { const [a, b] = fingers(); return Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)); };
+  const middle = () => { const [a, b] = fingers(); return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
+
   el.addEventListener("pointerdown", (e) => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
     if (e.target.closest(".slides-nav")) return; // photo arrows are plain buttons
-    start = last = { x: e.clientX, y: e.clientY };
-    moved = false;
-    el._dragged = false;
-    samples = [{ x: e.clientX, y: e.clientY, t: e.timeStamp }];
-    // catch a map that is still gliding (only the pan animation: map.stop() would reset the view
-    // to a stale centre with this map's fractional zoom)
-    map._panAnim?.stop();
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    stopGlide();
+    if (pts.size === 2) { // second finger: pinch instead of moving
+      pan = null;
+      pinch = { d0: spread(), z0: map.getZoom() };
+      el.classList.add("dragging");
+      for (const id of pts.keys()) { try { el.setPointerCapture(id); } catch {} }
+    } else if (pts.size === 1) {
+      const p = { x: e.clientX, y: e.clientY };
+      pan = { start: p, last: p, moved: false, samples: [{ ...p, t: e.timeStamp }] };
+    }
   });
+
   el.addEventListener("pointermove", (e) => {
-    if (!start) return;
-    if (!moved) {
-      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) < 6) return; // still a tap
-      moved = true;
+    if (!pts.has(e.pointerId)) return;
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pinch && pts.size >= 2) { // apart = zoom in, together = zoom out, around the point between the fingers
+      const m = middle();
+      map.setZoomAround(toPoint(m.x, m.y), clampZoom(pinch.z0 + Math.log2(spread() / pinch.d0)), { animate: false });
+      return;
+    }
+    if (!pan) return;
+    if (!pan.moved) {
+      if (Math.hypot(e.clientX - pan.start.x, e.clientY - pan.start.y) < 6) return; // still a tap
+      pan.moved = true;
       try { el.setPointerCapture(e.pointerId); } catch {} // keeps following the finger outside the panel
       el.classList.add("dragging");
     }
-    map.panBy([last.x - e.clientX, last.y - e.clientY], { animate: false });
-    last = { x: e.clientX, y: e.clientY };
-    samples.push({ x: e.clientX, y: e.clientY, t: e.timeStamp });
-    samples = samples.filter((s) => e.timeStamp - s.t <= 100);
+    map.panBy([pan.last.x - e.clientX, pan.last.y - e.clientY], { animate: false });
+    pan.last = { x: e.clientX, y: e.clientY };
+    pan.samples.push({ x: e.clientX, y: e.clientY, t: e.timeStamp });
+    pan.samples = pan.samples.filter((s) => e.timeStamp - s.t <= 100);
   });
-  const finish = (e, flick) => {
-    if (!start) return;
-    if (moved && flick && samples.length > 1) {
-      const a = samples[0], b = samples[samples.length - 1];
+
+  const lift = (e, flick) => {
+    if (!pts.has(e.pointerId)) return;
+    pts.delete(e.pointerId);
+    if (pinch) { // pinch ends when a finger lifts; the other finger doesn't start a move
+      if (pts.size < 2) { pinch = null; pan = null; el.classList.remove("dragging"); swallowNextClick(e); }
+      return;
+    }
+    if (!pan) return;
+    if (pan.moved && flick && pan.samples.length > 1) {
+      const a = pan.samples[0], b = pan.samples[pan.samples.length - 1];
       const dt = b.t - a.t;
       if (dt >= 20) { // too short to judge the speed -> no glide
         const vx = (b.x - a.x) / dt, vy = (b.y - a.y) / dt; // px per ms
@@ -122,20 +168,64 @@ function enablePanelSwipe(el) {
         if (Math.hypot(vx, vy) > 0.3) map.panBy([gx, gy], { animate: true, duration: 0.45, easeLinearity: 0.2 });
       }
     }
-    el._dragged = moved; // the click that follows a swipe must not open a link
+    if (pan.moved) swallowNextClick(e);
     el.classList.remove("dragging");
-    start = null;
+    pan = null;
   };
-  el.addEventListener("pointerup", (e) => finish(e, true));
-  el.addEventListener("pointercancel", (e) => finish(e, false)); // e.g. the slideshow took over a sideways swipe
-  el.addEventListener("click", (e) => {
-    if (!el._dragged) return;
-    el._dragged = false;
-    e.preventDefault();
-    e.stopPropagation();
-  }, true);
+  el.addEventListener("pointerup", (e) => lift(e, true));
+  el.addEventListener("pointercancel", (e) => lift(e, false)); // e.g. the slideshow took over a sideways swipe
 }
-map.on("popupopen", (e) => enablePanelSwipe(e.popup.getElement()));
+map.on("popupopen", (e) => enablePanelGestures(e.popup.getElement()));
+
+// 2) tap, then tap again and drag: down = zoom in, up = zoom out (replaces Leaflet's double-tap zoom)
+map.doubleClickZoom.disable();
+const TAP_GAP_MS = 320, TAP_SLOP_PX = 40, PX_PER_ZOOM_LEVEL = 120;
+let downAt = null;  // the current primary finger: where/when it went down
+let lastTap = null; // the last quick tap: { x, y, t }
+let tapZoom = null; // active second-tap gesture: { id, x, y, z0, moved }
+const endTapZoom = () => { tapZoom = null; map.dragging.enable(); };
+
+mapEl.addEventListener("pointerdown", (e) => {
+  if (e.pointerType === "mouse" && e.button !== 0) return;
+  if (!e.isPrimary) { if (tapZoom && !tapZoom.moved) endTapZoom(); return; } // a second finger: that's a pinch
+  if (e.target.closest(".leaflet-control, .slides-nav, .leaflet-popup-close-button")) { lastTap = null; return; }
+  downAt = { x: e.clientX, y: e.clientY, t: e.timeStamp };
+  if (lastTap && e.timeStamp - lastTap.t < TAP_GAP_MS && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < TAP_SLOP_PX) {
+    tapZoom = { id: e.pointerId, x: e.clientX, y: e.clientY, z0: map.getZoom(), moved: false };
+    lastTap = null;
+    stopGlide();
+    map.dragging.disable(); // this finger zooms, it doesn't move the map
+    try { mapEl.setPointerCapture(e.pointerId); } catch {}
+    e.stopPropagation();    // the panel must not start a move either
+  }
+}, true);
+
+mapEl.addEventListener("pointermove", (e) => {
+  if (!tapZoom || e.pointerId !== tapZoom.id) return;
+  e.stopPropagation();
+  const dy = e.clientY - tapZoom.y;
+  if (!tapZoom.moved && Math.abs(dy) < 6) return;
+  tapZoom.moved = true;
+  map.setZoomAround(toPoint(tapZoom.x, tapZoom.y), clampZoom(tapZoom.z0 + dy / PX_PER_ZOOM_LEVEL), { animate: false });
+}, true);
+
+const pointerEnded = (e) => {
+  if (tapZoom && e.pointerId === tapZoom.id) {
+    e.stopPropagation();
+    if (!tapZoom.moved && e.type === "pointerup") // plain double tap: one level in
+      map.setZoomAround(toPoint(tapZoom.x, tapZoom.y), clampZoom(map.getZoom() + 1));
+    swallowNextClick(e);
+    endTapZoom();
+    return;
+  }
+  if (!e.isPrimary) return;
+  const quickTap = e.type === "pointerup" && downAt && e.timeStamp - downAt.t < 250 &&
+    Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) < 10;
+  lastTap = quickTap ? { x: e.clientX, y: e.clientY, t: e.timeStamp } : null;
+  downAt = null;
+};
+mapEl.addEventListener("pointerup", pointerEnded, true);
+mapEl.addEventListener("pointercancel", pointerEnded, true);
 
 fetch("api/config").then((r) => r.json()).then((c) => { if (c.demo) $("#demo").hidden = false; });
 
