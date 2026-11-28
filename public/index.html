@@ -4,7 +4,16 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#f72585" />
+  <meta name="description" content="Student offers aggregator. Quickly and reliably find student offers available now and near." />
   <title>OfferzCrave · student deals near you</title>
+  <!-- installable app (Android: manifest + service worker; iPhone: Add to Home Screen) -->
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="OfferzCrave" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@400;600;700;800&display=swap" />
@@ -15,6 +24,7 @@
   <header class="top">
     <div class="brand-row">
       <div class="brand" aria-label="OfferzCrave"><span class="brand-flame">🔥</span><span class="brand-name">OfferzCrave</span></div>
+      <button type="button" class="install-btn" hidden>📲 Install app</button>
     </div>
     <form class="search" id="search-meals" data-cat="meals">
       <input type="search" placeholder="Search for Meals" enterkeyhint="search" autocomplete="off" />
@@ -27,6 +37,21 @@
     </form>
     <div class="where" id="where" hidden></div>
   </header>
+
+  <!-- iPhone: there is no install prompt, so show how to add OfferzCrave to the home screen -->
+  <div class="ios-install" id="ios-install" hidden>
+    <div class="auth-card" role="dialog" aria-modal="true" aria-labelledby="ios-install-title">
+      <img class="ios-install-icon" src="icons/apple-touch-icon.png" alt="" width="72" height="72" />
+      <h2 id="ios-install-title">Install OfferzCrave</h2>
+      <ol class="locked-steps">
+        <li>Tap the <b>Share</b> button <span aria-hidden="true">⬆️</span> in Safari's toolbar.</li>
+        <li>Scroll down and choose <b>Add to Home Screen</b>.</li>
+        <li>Tap <b>Add</b>. OfferzCrave now opens from your home screen like an app.</li>
+      </ol>
+      <p class="fine">Works in Safari. If you opened this page inside another app (Instagram, WhatsApp …), open it in Safari first.</p>
+      <button class="primary" id="ios-install-close" type="button">Got it</button>
+    </div>
+  </div>
 
   <!-- Lock screen: covers everything (also the registration) while location access is denied -->
   <div class="locked" id="locked" hidden>
@@ -57,6 +82,7 @@
         <button id="auth-email-btn" class="primary" type="submit">Continue</button>
         <p class="auth-msg" id="auth-email-msg" role="alert"></p>
         <p class="fine">We check that your address belongs to a university using Parallel's web search, then email you a 6-digit code.</p>
+        <button type="button" class="install-btn install-link" hidden>📲 Get OfferzCrave as an app on your phone</button>
       </form>
 
       <form class="auth-step" data-step="code" id="auth-code-form" hidden novalidate>

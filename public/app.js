@@ -842,4 +842,31 @@ async function init() {
     if (!auth.prefetched) map.setView([pos.lat, pos.lng], 14, { animate: false });
   });
 }
+// ---------- install as an app (Android + iPhone home screen) ----------
+// The service worker makes OfferzCrave installable. Android/Chrome: the "Install app" button opens the
+// browser's install prompt. iPhone/Safari has no prompt, so the button shows how to add it to the home screen.
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
+const isInstalled = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+let installPrompt = null;
+function updateInstallButtons() {
+  const show = !isInstalled() && (!!installPrompt || isIOS);
+  document.querySelectorAll(".install-btn").forEach((b) => { b.hidden = !show; });
+}
+window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installPrompt = e; updateInstallButtons(); });
+window.addEventListener("appinstalled", () => { installPrompt = null; updateInstallButtons(); });
+document.addEventListener("click", async (e) => {
+  if (!e.target.closest(".install-btn")) return;
+  if (installPrompt) {
+    installPrompt.prompt();
+    await installPrompt.userChoice.catch(() => {});
+    installPrompt = null;
+    updateInstallButtons();
+  } else if (isIOS) {
+    $("#ios-install").hidden = false;
+  }
+});
+$("#ios-install-close").addEventListener("click", () => { $("#ios-install").hidden = true; });
+updateInstallButtons();
+
 init();

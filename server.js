@@ -341,7 +341,11 @@ function demoOffers(category, center) {
 }
 
 // --- HTTP -------------------------------------------------------------------
-const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml" };
+const MIME = {
+  ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json; charset=utf-8", ".txt": "text/plain; charset=utf-8",
+};
 const send = (res, code, body, type = "application/json") => {
   // no-cache: browsers always revalidate, so a phone never keeps running an old app.js after an update
   res.writeHead(code, { "Content-Type": type + "; charset=utf-8", "Cache-Control": "no-cache" });
@@ -425,8 +429,11 @@ http.createServer(async (req, res) => {
 
     // static files from ./public
     const file = path.join(__dirname, "public", url.pathname === "/" ? "index.html" : path.normalize(url.pathname));
-    if (!file.startsWith(path.join(__dirname, "public")) || !fs.existsSync(file)) return send(res, 404, "Not found", "text/plain");
-    send(res, 200, fs.readFileSync(file, "utf8"), MIME[path.extname(file)] || "text/plain");
+    if (!file.startsWith(path.join(__dirname, "public")) || !fs.existsSync(file) || !fs.statSync(file).isFile())
+      return send(res, 404, "Not found", "text/plain");
+    // sent as raw bytes, so images (app icons) arrive intact
+    res.writeHead(200, { "Content-Type": MIME[path.extname(file)] || "application/octet-stream", "Cache-Control": "no-cache" });
+    res.end(fs.readFileSync(file));
   } catch (err) {
     console.error(err);
     send(res, err.status || 502, { error: String(err.message || err) });

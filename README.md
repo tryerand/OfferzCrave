@@ -64,6 +64,15 @@ Dependencies: none. You need Node 18 or newer. The frontend loads Leaflet and Op
    - **Merge by string similarity.** Each result is compared with the tab's offers using a Sørensen–Dice bigram score on venue and title, plus pin distance. Duplicates stay visible under the search. New offers are added with a yellow ring and a "New from search" tag.
 7. **Cache.** Results are cached in `.cache.json` for 6 hours. The cache key is the prompt, the radius, and the location rounded to a grid a quarter of the radius wide, so nearby map positions at the same zoom share results. Add `&refresh=1` to force a new search.
 
+## Install as an app (Android + iPhone)
+
+OfferzCrave is an installable web app (PWA): it opens full-screen from the home screen with its own icon, and updates arrive automatically. No app store is needed.
+
+- **Android (Chrome):** open the app and tap **📲 Install app** (top right, or on the sign-up card), or use Chrome's menu → *Install app*.
+- **iPhone (Safari):** tap **📲 Install app** for a short guide: Share → **Add to Home Screen** → Add. It only works in Safari, not in browsers inside other apps.
+- Pieces: `public/manifest.webmanifest` (name, colours, full-screen), `public/icons/` (192/512, Android "maskable", iPhone 180), `public/sw.js` (service worker: network first, last version offline; API calls are never cached).
+- A Play Store / App Store version would wrap this same web app (Android: Trusted Web Activity; iPhone: needs a Mac with Xcode and an Apple developer account).
+
 ## Hosting
 
 - Serve the app over **https**: browsers only share the user's location on secure connections.

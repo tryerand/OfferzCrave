@@ -1,0 +1,18 @@
+{
+  "id": "./",
+  "name": "OfferzCrave",
+  "short_name": "OfferzCrave",
+  "description": "Student offers aggregator. Quickly and reliably find student offers available now and near.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#1d1238",
+  "theme_color": "#f72585",
+  "categories": ["lifestyle", "food", "shopping"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
